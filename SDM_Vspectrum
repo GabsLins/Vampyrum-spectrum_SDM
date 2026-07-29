@@ -1,5 +1,4 @@
 
-# -----------------------------
 library(biomod2)
 library(sp)
 library(raster)
@@ -11,15 +10,14 @@ library(patchwork)
 library(rnaturalearth)
 library(rnaturalearthdata)
 library(viridis)
+library(ggspatial)
+library(concaveman)
 
 set.seed(42)
 
-# -----------------------------
-output_dir <- "C:/Users/Administrador/Desktop/GAB/Mod/Resultados_ensemble"
+output_dir <- "C:/Users/Administrador/Desktop/GAB/Mod/Resultados_ensemble3"
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-cat("Output:", output_dir, "\n")
 
-# ======================================================
 occ_csv <- "C:/Users/Administrador/Desktop/GAB/Mod/Tabela Ocorrência V. spectrum.csv"
 occ <- read.csv(occ_csv)
 
@@ -28,7 +26,6 @@ coords_raw <- occ %>%
   dplyr::rename(x = longitude, y = latitude) %>%
   dplyr::filter(is.finite(x), is.finite(y))
 
-cat("Ocorrências (brutas):", nrow(coords_raw), "\n")
 
 thin_points_min_dist <- function(df_xy, min_dist_m = 20000, crs_ll = 4326, crs_m = 3857) {
   stopifnot(all(c("x","y") %in% names(df_xy)))
@@ -55,22 +52,20 @@ thin_points_min_dist <- function(df_xy, min_dist_m = 20000, crs_ll = 4326, crs_m
 coords <- thin_points_min_dist(coords_raw, min_dist_m = 50000) %>%
   dplyr::arrange(x, y)
 
-cat("Ocorrências (após thinning 50 km):", nrow(coords), "\n")
 
 resp.var <- rep(1, nrow(coords))
 
 write.csv(
   data.frame(species="Vampyrum_spectrum", lon=coords$x, lat=coords$y),
-  file.path(output_dir, "dados_ocorrencia_teste110.csv"),
+  file.path(output_dir, "occurrence_data_SDM_Vspectrum.csv"),
   row.names = FALSE
 )
 
 
-# ======================================================
 ext_america <- raster::extent(-170, -26, -56, 72)
 
 prep_layer <- function(path, ref = NULL, method = "bilinear") {
-  if (!file.exists(path)) stop("Arquivo não encontrado: ", path)
+  if (!file.exists(path)) stop("Input file not found: ", path)
   r <- raster::raster(path)
   r <- raster::crop(r, ext_america)
   if (!is.null(ref)) r <- raster::resample(r, ref, method = method)
@@ -99,14 +94,12 @@ elevation[elevation < 0] <- NA
 env <- raster::stack(BIO7, elevation, BIO12, vaporpressure)
 names(env) <- c("BIO7", "Elevation", "BIO12", "VaporPressure")
 
-cat("Layers:", paste(names(env), collapse = ", "), "\n")
 
 raster::writeRaster(BIO7,         file.path(output_dir, "BIO7.tif"), overwrite = TRUE)
 raster::writeRaster(elevation,    file.path(output_dir, "Elevation.tif"), overwrite = TRUE)
 raster::writeRaster(BIO12,        file.path(output_dir, "BIO12.tif"), overwrite = TRUE)
 raster::writeRaster(vaporpressure,file.path(output_dir, "VaporPressure.tif"), overwrite = TRUE)
 
-# ======================================================
 biomod_data <- BIOMOD_FormatingData(
   resp.var = resp.var,
   expl.var = env,
@@ -118,9 +111,8 @@ biomod_data <- BIOMOD_FormatingData(
   resp.name = "Vampyrum.spectrum"
 )
 
-saveRDS(biomod_data, file.path(output_dir, "biomod_data_teste110.rds"))
+saveRDS(biomod_data, file.path(output_dir, "biomod_data_SDM_Vspectrum.rds"))
 
-# ======================================================
 myOptions <- BIOMOD_ModelingOptions(
   RF  = list(n.trees = 500, mtry = 2, nodesize = 20, maxnodes = 20),
   GBM = list(n.trees = 2000, interaction.depth = 2, shrinkage = 0.005,
@@ -141,9 +133,8 @@ models <- BIOMOD_Modeling(
   var.import = 3
 )
 
-saveRDS(models, file.path(output_dir, "models_teste110.rds"))
+saveRDS(models, file.path(output_dir, "models_SDM_Vspectrum.rds"))
 
-# ======================================================
 ensemble <- BIOMOD_EnsembleModeling(
   bm.mod = models,
   models.chosen = "all",
@@ -154,15 +145,14 @@ ensemble <- BIOMOD_EnsembleModeling(
   var.import = 3
 )
 
-saveRDS(ensemble, file.path(output_dir, "ensemble_teste110.rds"))
+saveRDS(ensemble, file.path(output_dir, "ensemble_SDM_Vspectrum.rds"))
 
-# ======================================================
 ensemble_proj <- BIOMOD_EnsembleForecasting(
   bm.em = ensemble,
-  proj.name = "current_teste110",
+  proj.name = "current_SDM_Vspectrum",
   new.env = env
 )
-saveRDS(ensemble_proj, file.path(output_dir, "ensemble_proj_teste110.rds"))
+saveRDS(ensemble_proj, file.path(output_dir, "ensemble_projection_SDM_Vspectrum.rds"))
 
 pred_obj <- get_predictions(ensemble_proj)
 
@@ -174,31 +164,28 @@ if (is.null(ensemble_raster_single) || !terra::hasValues(ensemble_raster_single)
 }
 
 if (is.null(ensemble_raster_single) || !terra::hasValues(ensemble_raster_single)) {
-  stop("Não consegui obter raster do ensemble com valores. Veja class/str de get_predictions(ensemble_proj).")
+  stop("Ensemble prediction raster contains no values.")
 }
 
 terra::writeRaster(
   ensemble_raster_single,
-  file.path(output_dir, "ensemble_suitability_teste110.tif"),
+  file.path(output_dir, "ensemble_suitability_SDM_Vspectrum.tif"),
   overwrite = TRUE
 )
 
 
-# ======================================================
 
 ev_models_raw <- get_evaluations(models)
 ev_models_df  <- as.data.frame(ev_models_raw)
 
-cat("Colunas disponíveis em ev_models_df:\n")
-print(names(ev_models_df))
 
-metric_threshold <- "TSS"   # pode trocar para "ROC" se quiser, mas TSS é mais comum para corte binário
+metric_threshold <- "TSS"
 
 possible_cutoff_cols <- c("cutoff", "Cutoff", "threshold", "Threshold")
 cutoff_col <- possible_cutoff_cols[possible_cutoff_cols %in% names(ev_models_df)]
 
 if (length(cutoff_col) == 0) {
-  stop("Não encontrei coluna de cutoff/threshold em get_evaluations(models). Rode print(names(ev_models_df)) e verifique o nome exato.")
+  stop("Threshold column not found in model evaluations.")
 }
 
 cutoff_col <- cutoff_col[1]
@@ -207,7 +194,7 @@ ev_metric <- ev_models_df %>%
   dplyr::filter(metric.eval == metric_threshold)
 
 if (nrow(ev_metric) == 0) {
-  stop("Não encontrei linhas para a métrica escolhida em ev_models_df.")
+  stop("Selected metric not found in model evaluations.")
 }
 
 if ("validation" %in% names(ev_metric)) {
@@ -219,10 +206,9 @@ if ("validation" %in% names(ev_metric)) {
 threshold_value <- median(ev_metric[[cutoff_col]], na.rm = TRUE)
 
 if (!is.finite(threshold_value)) {
-  stop("O threshold calculado ficou NA/Inf. Verifique a coluna de cutoff.")
+  stop("Calculated threshold is not finite.")
 }
 
-cat("Threshold automático escolhido (", metric_threshold, "): ", threshold_value, "\n", sep = "")
 
 binary_raster <- ensemble_raster_single >= threshold_value
 
@@ -230,16 +216,15 @@ binary_raster <- ifel(binary_raster, 1, 0)
 
 terra::writeRaster(
   binary_raster,
-  file.path(output_dir, paste0("ensemble_binary_", metric_threshold, ".tif")),
+  file.path(output_dir, paste0("ensemble_binary_", metric_threshold, "_SDM_Vspectrum.tif")),
   overwrite = TRUE
 )
 
 writeLines(
   paste0("Threshold usado (", metric_threshold, ") = ", threshold_value),
-  con = file.path(output_dir, paste0("threshold_", metric_threshold, ".txt"))
+  con = file.path(output_dir, paste0("threshold_", metric_threshold, "_SDM_Vspectrum.txt"))
 )
 
-# ======================================================
 ev_models <- get_evaluations(models)
 df_models <- ev_models %>%
   dplyr::filter(metric.eval %in% c("TSS","ROC")) %>%
@@ -257,13 +242,12 @@ ens_roc <- df_ens %>% filter(Metrica=="ROC") %>% pull(Valor)
 ens_tss <- ifelse(length(ens_tss) > 0, ens_tss[1], NA_real_)
 ens_roc <- ifelse(length(ens_roc) > 0, ens_roc[1], NA_real_)
 
-# ======================================================
 importance <- as.data.frame(get_variables_importance(ensemble)) %>%
   group_by(expl.var) %>%
   summarise(importance = mean(var.imp, na.rm = TRUE), .groups="drop") %>%
   rename(var = expl.var)
 
-write.csv(importance, file.path(output_dir, "importance_teste110.csv"), row.names = FALSE)
+write.csv(importance, file.path(output_dir, "variable_importance_SDM_Vspectrum.csv"), row.names = FALSE)
 
 importance_plot <- ggplot(
   importance %>% arrange(desc(importance)),
@@ -278,30 +262,27 @@ importance_plot <- ggplot(
   labs(title="Variable Importance (Ensemble)", x="", y="Importance") +
   theme(plot.title = element_text(face="bold", hjust=0.5))
 
-# ======================================================
 rep_id <- 1
 pa_colname <- paste0("PA", rep_id)
 
-if (!("PA.table" %in% slotNames(biomod_data))) stop("biomod_data não tem PA.table.")
+if (!("PA.table" %in% slotNames(biomod_data))) stop("PA.table slot is unavailable.")
 pa_tab <- biomod_data@PA.table
-if (is.null(pa_tab) || nrow(pa_tab) == 0) stop("PA.table vazio.")
+if (is.null(pa_tab) || nrow(pa_tab) == 0) stop("PA.table is empty.")
 
 if (!is.null(colnames(pa_tab)) && (pa_colname %in% colnames(pa_tab))) {
   pa_vec <- pa_tab[, pa_colname]
 } else {
   pa_vec <- pa_tab[, 1]
-  warning("Coluna ", pa_colname, " não encontrada. Usando a primeira coluna de PA.table.")
+  warning("Requested pseudo-absence replicate not found; using the first PA.table column.")
 }
 
 abs_idx <- which(is.finite(pa_vec) & pa_vec == 0)
-if (length(abs_idx) == 0) stop("Não encontrei pseudo-ausências (0) na PA.table.")
+if (length(abs_idx) == 0) stop("Pseudo-absences not found in PA.table.")
 
 pa_pts <- biomod_data@coord[abs_idx, , drop = FALSE]
 pa_pts <- as.data.frame(pa_pts)
 colnames(pa_pts) <- c("x","y")
-cat("Pseudo-ausências (rep", rep_id, "):", nrow(pa_pts), "\n")
 
-# ======================================================
 as_xy_df <- function(obj) {
   df <- as.data.frame(obj)
 
@@ -317,11 +298,11 @@ as_xy_df <- function(obj) {
   if (length(num_cols) >= 2) {
     out <- df[, num_cols[1:2], drop=FALSE]
     names(out) <- c("x","y")
-    warning("Coords sem nomes padrão; usei as 2 primeiras colunas numéricas como x,y.")
+    warning("Coordinate names unavailable; using the first two numeric columns.")
     return(out)
   }
 
-  stop("Não consegui obter coordenadas x,y.")
+  stop("Coordinates could not be extracted.")
 }
 
 as_points_vect <- function(xy_df, crs_str) {
@@ -390,7 +371,6 @@ vars_panel <- wrap_plots(var_panels, ncol=2) +
     theme = theme(plot.title = element_text(face="bold", hjust=0.5))
   )
 
-# ======================================================
 countries <- rnaturalearth::ne_countries(scale="medium", returnclass="sf")
 pres_coords <- data.frame(lon = coords$x, lat = coords$y)
 
@@ -428,7 +408,7 @@ plot_metric <- function(metric, lim, ens_val) {
     theme_minimal() +
     coord_cartesian(ylim=c(0,1)) +
     theme(legend.position="none") +
-    labs(title=metric, x="Modelo", y=metric)+
+    labs(title=metric, x="Model", y=metric)+
     theme(
       plot.title = element_text(size = 18, face = "bold"),
       axis.title = element_text(size = 16),
@@ -471,47 +451,40 @@ binary_map <- ggplot() +
   ) +
   coord_sf(xlim = xlim_use, ylim = ylim_use, expand = FALSE) +
   theme_minimal() +
-  labs(title = paste0("Binary suitability map (threshold = ", round(threshold_value, 3), ")")) +
+  labs(title = paste0("Binary habitat suitability (threshold = ", round(threshold_value, 3), ")")) +
   theme(plot.title = element_text(face = "bold", hjust = 0.5))
 
 combined_map <- suitability_map | binary_map
-print(combined_map)
 
-
-# ======================================================
 final_panel <- (suitability_map | importance_plot) /
   vars_panel /
   evaluation_panel +
   plot_annotation(
-    title="title = PANEL – Ecological Niche Modeling",
+    title="Ecological niche modeling of Vampyrum spectrum",
     theme = theme(plot.title = element_text(size=14, face="bold"))
   )
 
-out_panel <- file.path(output_dir, "04_Painel_INGLES_Final_COMPLETO_OFICIAL_teste110.png")
-cat("Salvando:", out_panel, "\n")
+out_panel <- file.path(output_dir, "final_panel_SDM_Vspectrum.png")
 
 ok <- tryCatch({
   ggsave(out_panel, plot = final_panel, width=22, height=24, units="in", dpi=300, limitsize=FALSE)
   TRUE
 }, error=function(e) {
-  message("ggsave falhou: ", e$message)
   FALSE
 })
 
 if (!ok) {
-  message("Fallback png() ...")
   png(out_panel, width=22, height=24, units="in", res=300)
   print(final_panel)
   dev.off()
 }
 
-cat("Concluído. Arquivos em:", output_dir, "\n")
 
 final_panel_continuous <- (suitability_map | importance_plot) /
   vars_panel /
   evaluation_panel +
   plot_annotation(
-    title="PANEL – Ecological Niche Modeling",
+    title="Ecological niche modeling of Vampyrum spectrum",
     theme = theme(plot.title = element_text(size=14, face="bold"))
   )
 
@@ -519,21 +492,17 @@ final_panel_binary <- (combined_map | importance_plot) /
   vars_panel /
   evaluation_panel +
   plot_annotation(
-    title="PANEL – Ecological Niche Modeling",
+    title="Ecological niche modeling of Vampyrum spectrum",
     theme = theme(plot.title = element_text(size=14, face="bold"))
   )
 
-out_panel_cont <- file.path(output_dir, "04_Painel_INGLES_Final_CONTINUOUS_teste110.png")
-out_panel_bin  <- file.path(output_dir, "04_Painel_INGLES_Final_BINARIO_COMPLETO_OFICIAL_teste110.png")
+out_panel_cont <- file.path(output_dir, "final_panel_continuous_SDM_Vspectrum.png")
+out_panel_bin  <- file.path(output_dir, "final_panel_binary_SDM_Vspectrum.png")
 
 ggsave(out_panel_cont, plot = final_panel_continuous, width=22, height=24, units="in", dpi=300, limitsize=FALSE)
 ggsave(out_panel_bin,  plot = final_panel_binary,     width=22, height=24, units="in", dpi=300, limitsize=FALSE)
 
 
-save_plot_png_tif(binary_map,   "01b_binary_map",    w = 12, h = 8)
-save_plot_png_tif(combined_map, "01c_combined_maps", w = 16, h = 8)
-
-# ======================================================
 parts_dir <- file.path(output_dir, "panel_parts")
 dir.create(parts_dir, recursive = TRUE, showWarnings = FALSE)
 
@@ -573,26 +542,12 @@ if (exists("var_panels") && length(var_panels) > 0) {
   }
 }
 
-cat("Saved all panel parts to:", parts_dir, "\n")
 
 
-# ======================================================
-
-library(sf)
-library(dplyr)
-library(ggplot2)
-library(patchwork)
-library(rnaturalearth)
-library(rnaturalearthdata)
-library(ggspatial)
-library(concaveman)
-library(terra)
 
 output_dir_compare <- file.path(output_dir, "Comparison_IUCN_MDD_THRESHOLD_CONCAVE")
 dir.create(output_dir_compare, recursive = TRUE, showWarnings = FALSE)
-cat("Comparison output:", output_dir_compare, "\n")
 
-# -----------------------------
 bbox_amer <- st_bbox(c(xmin = -170, xmax = -30, ymin = -60, ymax = 80), crs = 4326)
 
 countries_amer <- rnaturalearth::ne_countries(scale = "medium", returnclass = "sf") %>%
@@ -605,20 +560,17 @@ land_amer <- countries_amer %>%
   st_as_sf() %>%
   st_make_valid()
 
-# -----------------------------
 occ_df <- coords %>%
   dplyr::rename(lon = x, lat = y)
 
 occ_sf <- st_as_sf(occ_df, coords = c("lon", "lat"), crs = 4326) %>%
   st_crop(bbox_amer)
 
-cat("Occurrences loaded:", nrow(occ_sf), "\n")
 
 if (nrow(occ_sf) < 3) {
   stop("Need at least 3 occurrence points to build a concave hull.")
 }
 
-# -----------------------------
 occ_metric  <- st_transform(occ_sf, 3857)
 land_metric <- st_transform(land_amer, 3857)
 
@@ -637,7 +589,6 @@ occ_area_land_m <- st_intersection(occ_area_m, land_metric) %>%
 occ_area_land <- st_transform(occ_area_land_m, 4326)
 
 
-# -----------------------------
 binary_rast <- binary_raster
 
 binary_rast_crop <- tryCatch(
@@ -650,7 +601,6 @@ binary_rast_crop[is.na(binary_rast_crop)] <- 0
 agg_fact  <- 6
 min_cells <- 8
 
-cat("Aggregating binary raster with factor =", agg_fact, "\n")
 
 binary_rast_small <- terra::aggregate(
   binary_rast_crop,
@@ -684,7 +634,6 @@ binary_rast_clean_trim <- terra::trim(binary_rast_clean_trim)
 binary_rast_clean <- binary_rast_clean_trim
 binary_rast_clean[is.na(binary_rast_clean)] <- 0
 
-cat("Converting cleaned binary raster to polygons...\n")
 
 binary_poly <- terra::as.polygons(
   binary_rast_clean,
@@ -715,9 +664,7 @@ if (nrow(binary_area_land) == 0) {
   stop("Binary suitability polygon became empty after land clipping.")
 }
 
-# -----------------------------
 iucn_file <- "C:/Users/Administrador/Desktop/Gab/Mod/MAMMALS_TERRESTRIAL_ONLY/MAMMALS_TERRESTRIAL_ONLY.shp"
-cat("Reading IUCN shapefile...\n")
 
 mammals <- st_read(iucn_file, quiet = TRUE)
 
@@ -732,9 +679,7 @@ if (nrow(iucn_vampyrum) == 0) {
 }
 
 
-# -----------------------------
 mdd_file <- "C:/Users/Administrador/Desktop/Gab/Mod/Vampyrum_MOL/vampyrum/Vampyrum-spectrum_MDD2020/data/Vampyrum_spectrum.shp"
-cat("Reading MDD shapefile...\n")
 
 mdd_vampyrum <- st_read(mdd_file, quiet = TRUE) %>%
   st_make_valid() %>%
@@ -745,7 +690,6 @@ if (nrow(mdd_vampyrum) == 0) {
   stop("MDD shapefile returned 0 features after crop.")
 }
 
-# -----------------------------
 calc_area_km2 <- function(sf_obj) {
   sf_obj %>%
     st_make_valid() %>%
@@ -765,9 +709,6 @@ areas_df <- data.frame(
   Area_km2 = c(area_iucn_km2, area_mdd_km2, area_binary_km2, area_concave_km2)
 )
 
-cat("\n================ AREA SUMMARY (km²) ================\n")
-print(areas_df)
-cat("====================================================\n\n")
 
 write.csv(
   areas_df,
@@ -775,7 +716,6 @@ write.csv(
   row.names = FALSE
 )
 
-# -----------------------------
 save_png_tif <- function(plot_obj, filename_base, w = 14, h = 10, dpi = 300) {
   png_path <- file.path(output_dir_compare, paste0(filename_base, ".png"))
   tif_path <- file.path(output_dir_compare, paste0(filename_base, ".tif"))
@@ -796,10 +736,8 @@ save_png_tif <- function(plot_obj, filename_base, w = 14, h = 10, dpi = 300) {
     compression = "lzw"
   )
 
-  cat("Saved:", basename(png_path), "and", basename(tif_path), "\n")
 }
 
-# -----------------------------
 map_iucn <- ggplot() +
   geom_sf(data = countries_amer, fill = "gray95", color = "gray70", linewidth = 0.2) +
   geom_sf(data = iucn_vampyrum, fill = "red", alpha = 0.25, color = "darkred", linewidth = 0.7) +
@@ -879,7 +817,6 @@ map_concave <- ggplot() +
     plot.caption = element_text(hjust = 0.5)
   )
 
-# -----------------------------
 panel_compare <- (map_iucn | map_mdd) / (map_threshold | map_concave) +
   plot_annotation(
     title = "Range comparison for Vampyrum spectrum",
@@ -890,11 +827,9 @@ panel_compare <- (map_iucn | map_mdd) / (map_threshold | map_concave) +
     )
   )
 
-# -----------------------------
 save_png_tif(map_iucn,      "01_IUCN_only",        w = 14, h = 10)
 save_png_tif(map_mdd,       "02_MDD_only",         w = 14, h = 10)
 save_png_tif(map_threshold, "03_THRESHOLD_only",   w = 14, h = 10)
 save_png_tif(map_concave,   "04_CONCAVE_only",     w = 14, h = 10)
-save_png_tif(panel_compare, "05_PANEL_COMPARISON", w = 18, h = 14)
+save_png_tif(panel_compare, "05_range_comparison_SDM_Vspectrum", w = 18, h = 14)
 
-cat("Comparison maps exported to:", output_dir_compare, "\n")
