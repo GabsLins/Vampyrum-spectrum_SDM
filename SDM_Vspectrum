@@ -15,7 +15,7 @@ library(concaveman)
 
 set.seed(42)
 
-output_dir <- "C:/Users/Administrador/Desktop/GAB/Mod/Resultados_ensemble3"
+output_dir <- "C:/Users/Administrador/Desktop/GAB/Mod/Resultados_ensemble"
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
 occ_csv <- "C:/Users/Administrador/Desktop/GAB/Mod/Tabela Ocorrência V. spectrum.csv"
